@@ -1,0 +1,43 @@
+# Flujo de UN SOLO USO (ULOX-CR-12, 03-12-2026): comprueba que los 6 secretos de firma iOS
+# copiados a este entorno son iguales a los del repositorio de origen. Compara sha256 con sal
+# contra OPS_VERIF_HUELLAS (escrito por el flujo de copia en el mismo entorno). Sólo imprime
+# igual/distinto por nombre. Se borra de main al terminar la migración.
+name: verificar-copia
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verificar:
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      H: ${{ secrets.OPS_VERIF_HUELLAS }}
+      S_TI_P12_B64: ${{ secrets.TI_P12_B64 }}
+      S_TI_P12_PW: ${{ secrets.TI_P12_PW }}
+      S_TI_PERFILES_B64: ${{ secrets.TI_PERFILES_B64 }}
+      S_ASC_P8_B64: ${{ secrets.ASC_P8_B64 }}
+      S_ASC_KID: ${{ secrets.ASC_KID }}
+      S_ASC_ISS: ${{ secrets.ASC_ISS }}
+    steps:
+      - name: comparar (solo igual/distinto)
+        shell: python3 {0}
+        run: |
+          import hashlib, json, os, sys
+          h = json.loads(os.environ['H'] or '{}')
+          if not h:
+              print('OPS_VERIF_HUELLAS: vacio'); sys.exit(1)
+          sal = bytes.fromhex(h['sal'])
+          NOMBRES = [k[2:] for k in sorted(os.environ) if k.startswith('S_')]
+          iguales = 0
+          for n in NOMBRES:
+              v = os.environ['S_' + n].encode()
+              if n not in h['huellas']:
+                  print(f'{n}: sin-huella'); continue
+              if v and hashlib.sha256(sal + v).hexdigest() == h['huellas'][n]:
+                  print(f'{n}: igual'); iguales += 1
+              else:
+                  print(f'{n}: distinto')
+          print(f'iguales={iguales}/{len(NOMBRES)} (run de copia {h["run"]})')
+          sys.exit(0 if iguales == len(NOMBRES) == 6 else 1)

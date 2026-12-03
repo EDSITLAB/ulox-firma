@@ -1,0 +1,104 @@
+# Firma y envío de las apps iOS de ULOX (ULOX-CR-12).
+#
+# Este repositorio es público a propósito: en el plan de GitHub de la organización sólo los
+# repositorios públicos admiten revisores obligatorios en un entorno. Por eso aquí NO hay
+# código ni registros en claro:
+#   - el código se clona en el momento del repositorio privado con una clave de despliegue
+#     de sólo lectura (secreto del entorno);
+#   - todo lo que imprime la compilación va a o/registro.txt, que se cifra (AES-256 con una
+#     clave de un solo uso, envuelta con RSA-OAEP para la clave pública del sello) antes de
+#     subirlo como artefacto; en el registro público sólo quedan «ok»/«fallo».
+# Todos los secretos están en el entorno production-signing, que exige la aprobación de un
+# revisor y sólo admite la rama main. A nivel de repositorio no hay ningún secreto.
+name: firma-ios
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: app (mobile = ULOX, mobile-business = ULOX Business)
+        required: true
+        type: choice
+        options: [mobile, mobile-business]
+      fase:
+        description: fase de ios-tienda.sh
+        required: true
+        type: choice
+        default: tienda
+        options: [tienda, tienda-solo-app]
+      subir:
+        description: 1 = enviar a App Store Connect; 0 = sólo compilar, probar y firmar
+        required: true
+        type: choice
+        default: "0"
+        options: ["0", "1"]
+permissions: {}
+concurrency:
+  group: firma-ios-${{ inputs.app }}
+  cancel-in-progress: false
+jobs:
+  firmar:
+    environment: production-signing
+    runs-on: macos-26
+    timeout-minutes: 180
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+      - name: preparar
+        env:
+          DK: ${{ secrets.DK }}
+          R: ${{ secrets.R }}
+          REF: ${{ secrets.REF }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # Clave de servidor de github.com fijada (no se acepta la que diga la red).
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/known_hosts
+          printf '%s\n' "$DK" > ~/.ssh/k && chmod 600 ~/.ssh/k
+          if GIT_SSH_COMMAND="ssh -i $HOME/.ssh/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" git clone -q --depth 1 -b "$REF" "$R" w > /dev/null 2>&1; then echo ok; else echo fallo; rm -f ~/.ssh/k; exit 1; fi
+          rm -f ~/.ssh/k
+      - name: ejecutar
+        env:
+          S: ${{ secrets.S }}
+          APP: ${{ inputs.app }}
+          FASE: ${{ inputs.fase }}
+          SUBIR: ${{ inputs.subir }}
+          TI_P12_B64: ${{ secrets.TI_P12_B64 }}
+          TI_P12_PW: ${{ secrets.TI_P12_PW }}
+          TI_PERFILES_B64: ${{ secrets.TI_PERFILES_B64 }}
+          ASC_P8_B64: ${{ secrets.ASC_P8_B64 }}
+          ASC_KID: ${{ secrets.ASC_KID }}
+          ASC_ISS: ${{ secrets.ASC_ISS }}
+        run: |
+          set +x
+          mkdir -p o
+          if (cd w && SALIDA="$GITHUB_WORKSPACE/o" bash "$S") > o/registro.txt 2>&1; then echo ok; else echo fallo; : > "$GITHUB_WORKSPACE/fallo.marca"; fi
+      - name: sellar
+        if: always()
+        env:
+          PUB: ${{ secrets.PUB }}
+        run: |
+          set +x
+          O="$(brew --prefix openssl@3 2> /dev/null)/bin/openssl"; [ -x "$O" ] || O=openssl
+          mkdir -p s o && printf '%s\n' "$PUB" > p.pem
+          tar -czf r.tgz o 2> /dev/null || true
+          K="$("$O" rand -hex 32)"
+          "$O" enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "pass:$K" -in r.tgz -out s/r.bin
+          printf '%s' "$K" | "$O" pkeyutl -encrypt -pubin -inkey p.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out s/k.bin
+          unset K
+          rm -rf o r.tgz p.pem w
+          echo ok
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: r
+          path: s/
+          retention-days: 2
+      - name: resultado
+        if: always()
+        run: |
+          # El paso «ejecutar» no corta el trabajo para que siempre se selle el registro;
+          # aquí el trabajo sí queda en rojo si la compilación, las pruebas o la firma fallaron.
+          if [ -f "$GITHUB_WORKSPACE/fallo.marca" ]; then echo fallo; exit 1; fi
+          echo ok
