@@ -24,6 +24,10 @@ ruby -v
 ruby -ropenssl -ryaml -e 'puts OpenSSL::OPENSSL_VERSION'
 
 echo "== CocoaPods $COCOAPODS (gemas del usuario)"
+# Con ~/.gem presente RubyGems usa ~/.gem/ruby/3.4.0 (si no, ~/.local/share/gem); el PATH del
+# supervisor apunta a ~/.gem/ruby/3.4.0/bin.
+mkdir -p "$HOME/.gem"
+[ "$(ruby -e 'print Gem.user_dir')" = "$HOME/.gem/ruby/3.4.0" ] || { echo "Gem.user_dir inesperado: $(ruby -e 'print Gem.user_dir')"; exit 1; }
 gem install cocoapods -v "$COCOAPODS" --user-install --no-document > "$d/gem.log" 2>&1 || { tail -n 40 "$d/gem.log"; exit 1; }
 pod --version
 
