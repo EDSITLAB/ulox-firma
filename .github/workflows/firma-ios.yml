@@ -10,6 +10,9 @@
 #     subirlo como artefacto; en el registro público sólo quedan «ok»/«fallo».
 # Todos los secretos están en el entorno production-signing, que exige la aprobación de un
 # revisor y sólo admite la rama main. A nivel de repositorio no hay ningún secreto.
+# Ejecutor: «alojado» (Mac de GitHub) o «propio» (Mac mini de EDSITLAB, usuario runner-firma
+# aislado, un trabajo por registro JIT, carpeta personal restaurada antes de cada trabajo y gancho
+# que sólo admite este flujo lanzado a mano desde main; ver ejecutor-mac/README.md).
 name: firma-ios
 on:
   workflow_dispatch:
@@ -31,6 +34,12 @@ on:
         type: choice
         default: "0"
         options: ["0", "1"]
+      ejecutor:
+        description: alojado = Mac de GitHub (macos-26); propio = Mac mini de EDSITLAB (ejecutor JIT de un solo trabajo, ejecutor-mac/)
+        required: true
+        type: choice
+        default: alojado
+        options: [alojado, propio]
 permissions: {}
 concurrency:
   group: firma-ios-${{ inputs.app }}
@@ -38,7 +47,7 @@ concurrency:
 jobs:
   firmar:
     environment: production-signing
-    runs-on: macos-26
+    runs-on: ${{ inputs.ejecutor == 'propio' && fromJSON('["self-hosted","macOS","ARM64","ulox-firma-ios"]') || 'macos-26' }}
     timeout-minutes: 180
     permissions: {}
     steps:
@@ -58,6 +67,23 @@ jobs:
           printf '%s\n' "$DK" > ~/.ssh/k && chmod 600 ~/.ssh/k
           if GIT_SSH_COMMAND="ssh -i $HOME/.ssh/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" git clone -q --depth 1 -b "$REF" "$R" w > /dev/null 2>&1; then echo ok; else echo fallo; rm -f ~/.ssh/k; exit 1; fi
           rm -f ~/.ssh/k
+      - name: sudo acotado
+        # En el ejecutor propio no hay sudo. ios-tienda.sh sólo lo usa para «xcode-select -s» del
+        # Xcode más alto; este sustituto lo da por bueno si ese Xcode ya es el activo y rechaza
+        # cualquier otra orden.
+        if: runner.environment == 'self-hosted'
+        run: |
+          set +x
+          mkdir -p "$RUNNER_TEMP/sin-sudo"
+          cat > "$RUNNER_TEMP/sin-sudo/sudo" <<'EOF'
+          #!/bin/bash
+          if [ "$#" -eq 3 ] && [ "$1" = xcode-select ] && [ "$2" = -s ] && [ "$(xcode-select -p)" = "$3" ]; then exit 0; fi
+          echo "sudo no disponible en el ejecutor propio: $*" >&2
+          exit 1
+          EOF
+          chmod 755 "$RUNNER_TEMP/sin-sudo/sudo"
+          echo "$RUNNER_TEMP/sin-sudo" >> "$GITHUB_PATH"
+          echo ok
       - name: ejecutar
         env:
           S: ${{ secrets.S }}

@@ -15,3 +15,6 @@ firma (`.github/workflows/firma-ios.yml`); no contiene código de las apps.
 
 Procedimiento y comprobación: `docs/FIRMA-INSTALADORES.md` y
 `scripts/ci/comprobar-entorno-firma.sh` en el repositorio privado.
+
+Ejecutor: con `-f ejecutor=alojado` (por defecto) corre en un Mac alojado por GitHub; con
+`-f ejecutor=propio`, en el Mac mini de EDSITLAB (ver `ejecutor-mac/README.md`).
