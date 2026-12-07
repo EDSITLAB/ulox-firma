@@ -1,0 +1,57 @@
+# Promueve a otra pista de Google Play un versionCode ya subido (ULOX-CR-12). Sustituye a
+# play-promote.yml del repositorio del producto. Un solo trabajo, en el entorno
+# production-signing: exige la aprobación de un revisor y sólo admite la rama main. Ve sólo la
+# cuenta de servicio de Play. Sólo se ejecuta a mano.
+name: play-promover
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: ulox = com.edsitlab.ulox; business = com.edsitlab.ulox.business
+        required: true
+        type: choice
+        options: [ulox, business]
+      version_code:
+        description: versionCode del bundle YA registrado en Play
+        required: true
+      release_name:
+        description: nombre visible del release (opcional)
+        required: false
+        default: ''
+      play_track:
+        description: pista destino
+        required: true
+        type: choice
+        default: production
+        options: [internal, alpha, beta, production]
+permissions: {}
+concurrency:
+  group: play-promover-${{ inputs.app }}
+  cancel-in-progress: false
+jobs:
+  promover:
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: android
+      - name: dependencias de Play fijadas (versión y sha256)
+        run: python3 -m pip install --quiet --require-hashes --no-deps -r android/requisitos-play.txt && echo ok
+      - name: promover
+        env:
+          SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APP: ${{ inputs.app }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          RELEASE_NAME: ${{ inputs.release_name }}
+          PLAY_TRACK: ${{ inputs.play_track }}
+        run: |
+          set +x
+          [[ "$VERSION_CODE" =~ ^[0-9]{1,10}$ ]] || { echo "version_code no es un entero"; exit 1; }
+          [[ "$RELEASE_NAME" =~ ^[0-9A-Za-z\ ._()-]{0,50}$ ]] || { echo "release_name no válido"; exit 1; }
+          [ -n "$SA_JSON" ] || { echo "falta PLAY_SERVICE_ACCOUNT_JSON en production-signing"; exit 1; }
+          python3 android/promover.py

@@ -18,3 +18,24 @@ Procedimiento y comprobación: `docs/FIRMA-INSTALADORES.md` y
 
 Ejecutor: con `-f ejecutor=alojado` (por defecto) corre en un Mac alojado por GitHub; con
 `-f ejecutor=propio`, en el Mac mini de EDSITLAB (ver `ejecutor-mac/README.md`).
+
+## Android (desde el 07-12-2026)
+
+Toda la firma de publicación de ULOX está aquí: también la de Android (ULOX, ULOX Business y
+ULOX Vault) y el envío y la promoción en Google Play. El repositorio privado del producto ya no
+tiene ningún secreto de firma (su entorno no admite revisores obligatorios con el plan de la
+organización).
+
+- `firma-android.yml`: `compilar` corre en el entorno `compilacion` (sólo la clave de despliegue de
+  sólo lectura y claves públicas; ningún secreto de firma) y deja el fichero sin firmar cifrado
+  para el trabajo de firma; `firmar` y, si se pide, `subir` corren en `production-signing`, que
+  exige la aprobación de un revisor antes de arrancar cada trabajo y sólo admite `main`. La firma
+  no instala ni ejecuta dependencias de la compilación; la subida no ve el almacén de claves.
+- `play-promover.yml`: promoción de pista en Play, también en `production-signing`.
+- Registros: lo que imprime la compilación y el fichero firmado salen sellados para EDSITLAB
+  (artefactos `registro-compilar` y `registro-firmar`); en el registro público sólo hay
+  «ok»/«fallo» y las huellas SHA-256 del fichero y del certificado (son públicas).
+
+Ejemplo: `gh workflow run firma-android.yml -R EDSITLAB/ulox-firma -f app=ulox -f formato=aab
+-f ref=v1.2.0-apps.2 -f version_name=1.2.0 -f subir=0`; el revisor aprueba el trabajo `firmar` en
+la página de la ejecución (o por la API `pending_deployments`).

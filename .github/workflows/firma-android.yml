@@ -1,0 +1,386 @@
+# Firma (y, si se pide, envío a Google Play) de las apps Android de ULOX: ULOX, ULOX Business y
+# ULOX Vault (ULOX-CR-12). Sustituye a la firma que se hacía en el repositorio privado del producto,
+# cuyo entorno no admite revisores obligatorios con el plan de la organización.
+#
+# Tres trabajos, cada uno en una máquina nueva de GitHub:
+#   compilar  entorno «compilacion» (sin ningún secreto de firma; sólo la clave de despliegue de
+#             sólo lectura para clonar el código y claves PÚBLICAS). Compila sin firmar
+#             (android/compilar.sh). El resultado sale cifrado para el trabajo de firma (clave
+#             pública ENTREGA_PUB; la privada sólo está en production-signing) y el registro,
+#             sellado para EDSITLAB (PUB). En el registro público sólo quedan «ok»/«fallo».
+#   firmar    entorno «production-signing»: exige la APROBACIÓN DE UN REVISOR antes de arrancar y
+#             sólo admite la rama main. Único sitio donde existen las claves de firma. No instala
+#             ni ejecuta dependencias de la compilación (sólo el JDK y las build-tools fijadas).
+#   subir     entorno «production-signing» (otra aprobación): sólo si subir=1. Ve la cuenta de
+#             servicio de Play, nunca el almacén de claves.
+# A nivel de repositorio no hay ningún secreto. Sólo se ejecuta a mano (workflow_dispatch).
+name: firma-android
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: ulox = ULOX (com.edsitlab.ulox); business = ULOX Business; vault = ULOX Vault (APK, claves VAULT_*)
+        required: true
+        type: choice
+        options: [ulox, business, vault]
+      formato:
+        description: aab = Google Play; apk = descarga directa
+        required: true
+        type: choice
+        default: aab
+        options: [aab, apk]
+      ref:
+        description: rama o etiqueta del repositorio del producto (main, v*, android-v*)
+        required: true
+      version_code:
+        description: versionCode entero (vacío = fecha AAAAMMDD)
+        required: false
+        default: ''
+      version_name:
+        description: versionName visible
+        required: true
+      subir:
+        description: 1 = enviar a Google Play (sólo aab de ulox o business); 0 = sólo compilar y firmar
+        required: true
+        type: choice
+        default: "0"
+        options: ["0", "1"]
+      play_track:
+        description: pista de Play
+        required: false
+        type: choice
+        default: internal
+        options: [internal, alpha, beta, production]
+      play_status:
+        description: completed = publicar en la pista; draft = borrador
+        required: false
+        type: choice
+        default: completed
+        options: [completed, draft]
+      play_sin_enviar:
+        description: true = el cambio se guarda sin enviarlo a revisión
+        required: false
+        type: choice
+        default: "false"
+        options: ["false", "true"]
+permissions: {}
+concurrency:
+  group: firma-android-${{ inputs.app }}-${{ inputs.formato }}
+  cancel-in-progress: false
+jobs:
+  compilar:
+    environment: compilacion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    outputs:
+      suma: ${{ steps.entrega.outputs.suma }}
+      code: ${{ steps.entradas.outputs.code }}
+    steps:
+      - name: entradas
+        id: entradas
+        env:
+          APP: ${{ inputs.app }}
+          FORMATO: ${{ inputs.formato }}
+          REF: ${{ inputs.ref }}
+          CODE: ${{ inputs.version_code }}
+          NOMBRE: ${{ inputs.version_name }}
+          SUBIR: ${{ inputs.subir }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^(main|v[0-9][0-9A-Za-z._-]*|android-v[0-9][0-9A-Za-z._-]*)$ ]] || { echo "ref no admitida: sólo main, v* o android-v*"; exit 1; }
+          [[ "$CODE" =~ ^[0-9]{0,10}$ ]] || { echo "version_code no es un entero"; exit 1; }
+          [[ "$NOMBRE" =~ ^[0-9A-Za-z._-]{1,32}$ ]] || { echo "version_name no válido"; exit 1; }
+          if [ "$APP" = vault ] && [ "$FORMATO" != apk ]; then echo "el Vault sólo como apk"; exit 1; fi
+          if [ "$SUBIR" = 1 ] && { [ "$APP" = vault ] || [ "$FORMATO" != aab ]; }; then echo "sólo se sube a Play un aab de ulox o business"; exit 1; fi
+          [ -n "$CODE" ] || CODE="$(date -u +%Y%m%d)"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo ok
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: firma
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: clonar el producto
+        env:
+          DKC: ${{ secrets.DKC }}
+          R: ${{ secrets.R }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # Clave de servidor de github.com fijada (no se acepta la que diga la red).
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/known_hosts
+          printf '%s\n' "$DKC" > ~/.ssh/k && chmod 600 ~/.ssh/k
+          if GIT_SSH_COMMAND="ssh -i $HOME/.ssh/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" git clone -q --depth 1 -b "$REF" "$R" w > /dev/null 2>&1; then echo ok; else echo fallo; rm -f ~/.ssh/k; exit 1; fi
+          rm -f ~/.ssh/k
+      - name: compilar sin firmar
+        env:
+          APP: ${{ inputs.app }}
+          FORMATO: ${{ inputs.formato }}
+          VERSION_CODE: ${{ steps.entradas.outputs.code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          SUBIR: ${{ inputs.subir }}
+        run: |
+          set +x
+          mkdir -p o e
+          export JAVA_17="$JAVA_HOME_17_X64" JAVA_21="$JAVA_HOME_21_X64" SALIDA="$GITHUB_WORKSPACE/e"
+          if (cd w && bash "$GITHUB_WORKSPACE/firma/android/compilar.sh") > o/registro.txt 2>&1; then echo ok; else echo fallo; : > fallo.marca; fi
+          rm -rf w
+      - name: cifrar para la firma
+        id: entrega
+        if: hashFiles('fallo.marca') == ''
+        env:
+          ENTREGA_PUB: ${{ secrets.ENTREGA_PUB }}
+        run: |
+          set +x
+          set -euo pipefail
+          printf '%s\n' "$ENTREGA_PUB" > ep.pem
+          tar -C e -cf entrega.tar .
+          echo "suma=$(sha256sum entrega.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          mkdir -p x
+          K="$(openssl rand -hex 32)"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "pass:$K" -in entrega.tar -out x/r.bin
+          printf '%s' "$K" | openssl pkeyutl -encrypt -pubin -inkey ep.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out x/k.bin
+          unset K
+          rm -rf e entrega.tar ep.pem
+          echo ok
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: hashFiles('fallo.marca') == ''
+        with:
+          name: entrega
+          path: x/
+          retention-days: 1
+      - name: sellar el registro
+        if: always()
+        env:
+          PUB: ${{ secrets.PUB }}
+        run: |
+          set +x
+          mkdir -p s o && printf '%s\n' "$PUB" > p.pem
+          tar -czf r.tgz o 2> /dev/null || true
+          K="$(openssl rand -hex 32)"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "pass:$K" -in r.tgz -out s/r.bin
+          printf '%s' "$K" | openssl pkeyutl -encrypt -pubin -inkey p.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out s/k.bin
+          unset K
+          rm -rf o r.tgz p.pem e w
+          echo ok
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: registro-compilar
+          path: s/
+          retention-days: 7
+      - name: resultado
+        if: always()
+        run: |
+          if [ -f fallo.marca ]; then echo fallo; exit 1; fi
+          echo ok
+
+  firmar:
+    needs: compilar
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: entrega
+          path: x
+      - name: abrir la entrega
+        env:
+          ENTREGA_PRIV: ${{ secrets.ENTREGA_PRIV }}
+          SUMA: ${{ needs.compilar.outputs.suma }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$ENTREGA_PRIV" > "$RUNNER_TEMP/ek.pem"
+          K="$(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/ek.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in x/k.bin)"
+          rm -f "$RUNNER_TEMP/ek.pem"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "pass:$K" -in x/r.bin -out entrega.tar
+          unset K
+          # Lo que se firma es exactamente lo que dejó el trabajo «compilar» de esta ejecución.
+          [ "$(sha256sum entrega.tar | cut -d' ' -f1)" = "$SUMA" ] || { echo "la entrega no coincide con la de compilar"; exit 1; }
+          mkdir -p e && tar -C e -xf entrega.tar && rm -rf entrega.tar x
+          echo ok
+      - name: firmar y verificar
+        env:
+          APP: ${{ inputs.app }}
+          FORMATO: ${{ inputs.formato }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VAULT_KEYSTORE_BASE64: ${{ secrets.VAULT_KEYSTORE_BASE64 }}
+          VAULT_KEYSTORE_PASSWORD: ${{ secrets.VAULT_KEYSTORE_PASSWORD }}
+          VAULT_KEYSTORE_ALIAS: ${{ secrets.VAULT_KEYSTORE_ALIAS }}
+          VAULT_KEY_PASSWORD: ${{ secrets.VAULT_KEY_PASSWORD }}
+        run: |
+          set +x
+          umask 077
+          mkdir -p o f
+          # Subcapa con «set -e» propia (no va en una lista && / ||, así que el -e sí rige dentro).
+          (
+            set -euo pipefail
+            # Sin respaldo de un juego en el otro: si falta el del Vault, NO se firma con el de la app.
+            if [ "$APP" = vault ]; then
+              ANDROID_KEYSTORE_BASE64="$VAULT_KEYSTORE_BASE64"; ANDROID_KEYSTORE_PASSWORD="$VAULT_KEYSTORE_PASSWORD"
+              ANDROID_KEYSTORE_ALIAS="$VAULT_KEYSTORE_ALIAS"; ANDROID_KEY_PASSWORD="$VAULT_KEY_PASSWORD"
+            fi
+            unset VAULT_KEYSTORE_BASE64 VAULT_KEYSTORE_PASSWORD VAULT_KEY_PASSWORD
+            export ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD
+            [ -n "$ANDROID_KEYSTORE_BASE64" ] || { echo "falta el almacén de claves en production-signing"; exit 1; }
+            KS="$RUNNER_TEMP/firma.keystore"
+            trap 'rm -f "$KS"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS"
+            ENT="e/$(sed -n 's/^fichero=//p' e/meta.txt)"
+            [ -f "$ENT" ] || { echo "no está el fichero sin firmar"; exit 1; }
+            if [ "$FORMATO" = aab ]; then
+              SAL=f/app-release.aab
+              cp "$ENT" "$SAL"
+              jarsigner -keystore "$KS" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+                -keypass:env ANDROID_KEY_PASSWORD -digestalg SHA-256 "$SAL" "$ANDROID_KEYSTORE_ALIAS" > /dev/null
+              # Clave de subida autofirmada: se verifica con el propio almacén como ancla y exigiendo el alias.
+              jarsigner -verify -strict -keystore "$KS" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+                "$SAL" "$ANDROID_KEYSTORE_ALIAS" > /dev/null
+              CERT="$(keytool -printcert -jarfile "$SAL" | awk '/^[[:space:]]*SHA256: / && !h { sub(/^[[:space:]]*SHA256: /, ""); print; h = 1 }')"
+            else
+              SAL=f/app-release.apk
+              [ "$APP" = vault ] && SAL=f/ulox-vault.apk
+              BT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/35.0.0"
+              [ -x "$BT/apksigner" ] || yes | "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" > /dev/null
+              "$BT/zipalign" -c -P 16 4 "$ENT"
+              "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" \
+                --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+                --v1-signing-enabled true --v2-signing-enabled true --out "$SAL" "$ENT"
+              "$BT/zipalign" -c -P 16 4 "$SAL"
+              "$BT/apksigner" verify --min-sdk-version 24 "$SAL"
+              CERT="$("$BT/apksigner" verify --print-certs "$SAL" | awk '/^Signer #1 certificate SHA-256 digest: / && !h { sub(/^Signer #1 certificate SHA-256 digest: /, ""); print; h = 1 }')"
+            fi
+            rm -f "$KS"
+            CERT="$(printf '%s' "$CERT" | tr -d ':' | tr 'A-F' 'a-f')"
+            [ -n "$CERT" ] || { echo "no se pudo leer la huella del certificado"; exit 1; }
+            if [ "$APP" = vault ]; then
+              FIJADA="$(awk 'match($0, /^[0-9a-f]{64}/) && !h { print substr($0, 1, 64); h = 1 }' e/huella-fijada.txt)"
+              [ "$CERT" = "$FIJADA" ] || { echo "el certificado no es el fijado en el repositorio"; exit 1; }
+            fi
+            N="$(basename "$SAL")"
+            (cd f && sha256sum "$N" > "$N.sha256" && printf '%s  %s\n' "$CERT" "certificado de firma de $N" > "$N.cert-sha256")
+            echo "firmado: $N"
+          ) > o/registro.txt 2>&1
+          rc=$?
+          if [ "$rc" != 0 ]; then echo fallo; exit 1; fi
+          echo ok
+          # Huellas públicas (son las que se publican con la descarga).
+          for h in f/*sha256; do echo "- \`$(cut -d' ' -f1 "$h")\` $(basename "$h")" >> "$GITHUB_STEP_SUMMARY"; done
+      - name: cifrar para la subida y sellar
+        if: always()
+        env:
+          ENTREGA_PUB: ${{ secrets.ENTREGA_PUB }}
+          PUB: ${{ secrets.PUB }}
+          SUBIR: ${{ inputs.subir }}
+        run: |
+          set +x
+          mkdir -p o s y
+          cifrar() { # cifrar <pem> <entrada> <carpeta>
+            local K; K="$(openssl rand -hex 32)"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "pass:$K" -in "$2" -out "$3/r.bin"
+            printf '%s' "$K" | openssl pkeyutl -encrypt -pubin -inkey "$1" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out "$3/k.bin"
+          }
+          printf '%s\n' "$PUB" > p.pem; printf '%s\n' "$ENTREGA_PUB" > ep.pem
+          if [ "$SUBIR" = 1 ] && [ -d f ] && ls f/*.aab > /dev/null 2>&1; then
+            cp e/subir-play.mjs e/notas-es.txt f/ 2> /dev/null || true
+            tar -C f -cf subida.tar . && sha256sum subida.tar | cut -d' ' -f1 > y/suma && cifrar ep.pem subida.tar y && rm -f subida.tar
+          fi
+          cp -r f o/ 2> /dev/null || true
+          tar -czf r.tgz o 2> /dev/null || true
+          cifrar p.pem r.tgz s
+          rm -rf o f e r.tgz p.pem ep.pem
+          echo ok
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: registro-firmar
+          path: s/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.subir == '1'
+        with:
+          name: subida
+          path: y/
+          retention-days: 1
+
+  subir:
+    needs: firmar
+    if: inputs.subir == '1'
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: subida
+          path: y
+      - name: abrir lo firmado
+        env:
+          ENTREGA_PRIV: ${{ secrets.ENTREGA_PRIV }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$ENTREGA_PRIV" > "$RUNNER_TEMP/ek.pem"
+          K="$(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/ek.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in y/k.bin)"
+          rm -f "$RUNNER_TEMP/ek.pem"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "pass:$K" -in y/r.bin -out subida.tar
+          unset K
+          [ "$(sha256sum subida.tar | cut -d' ' -f1)" = "$(cat y/suma)" ] || { echo "lo firmado no coincide"; exit 1; }
+          mkdir -p f && tar -C f -xf subida.tar && rm -rf subida.tar y
+          (cd f && sha256sum -c app-release.aab.sha256 > /dev/null)
+          echo ok
+      - name: googleapis fijado, sin guiones de instalación
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/play" googleapis@144.0.0 > /dev/null
+          cp f/subir-play.mjs "$RUNNER_TEMP/play/subir-play.mjs"
+          echo ok
+      - name: subir a Google Play
+        env:
+          SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APP: ${{ inputs.app }}
+          PISTA: ${{ inputs.play_track }}
+          ESTADO: ${{ inputs.play_status }}
+          SIN_ENVIAR: ${{ inputs.play_sin_enviar }}
+        run: |
+          set +x
+          set -euo pipefail
+          [ -n "$SA_JSON" ] || { echo "falta PLAY_SERVICE_ACCOUNT_JSON en production-signing"; exit 1; }
+          case "$APP" in ulox) P=com.edsitlab.ulox ;; business) P=com.edsitlab.ulox.business ;; *) exit 1 ;; esac
+          extra=(); if [ "$SIN_ENVIAR" = true ]; then extra+=(--sin-enviar); fi
+          set +e
+          node "$RUNNER_TEMP/play/subir-play.mjs" --paquete "$P" --aab f/app-release.aab --notas f/notas-es.txt \
+            --pista "$PISTA" --estado "$ESTADO" "${extra[@]}" > "$RUNNER_TEMP/subida.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "subido|COMMIT|revisión|pista" "$RUNNER_TEMP/subida.log" || true
+          rm -rf f "$RUNNER_TEMP/subida.log"
+          if [ "$rc" != 0 ]; then echo fallo; exit 1; fi
+          echo ok
