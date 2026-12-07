@@ -22,7 +22,7 @@ if [ "$APP" = vault ]; then
   export JAVA_HOME="$JAVA_17"
   export PATH="$JAVA_HOME/bin:$PATH"
   for p in "platforms;android-34" "build-tools;34.0.0"; do
-    d="$SDK/${p//;//}"; [ -d "$d" ] || yes | "$SDKM" "$p" > /dev/null
+    d="$SDK/${p//;//}"; [ -d "$d" ] || { yes || true; } | "$SDKM" "$p" > /dev/null
   done
   cd android-vault
   if [ ! -x ./gradlew ]; then
@@ -38,7 +38,8 @@ if [ "$APP" = vault ]; then
   ./gradlew testDebugUnitTest assembleRelease --no-daemon
   APK=app/build/outputs/apk/release/app-release-unsigned.apk
   AAPT="$(ls -d "$SDK"/build-tools/*/aapt2 | sort -V | tail -n 1)"
-  if "$AAPT" dump xmltree --file AndroidManifest.xml "$APK" | grep 'android:debuggable.*=0xffffffff\|android:debuggable.*=true' > /dev/null; then
+  MANIFIESTO="$("$AAPT" dump xmltree --file AndroidManifest.xml "$APK")"
+  if grep -q 'android:debuggable.*=0xffffffff\|android:debuggable.*=true' <<< "$MANIFIESTO"; then
     echo "la variante release sale depurable (CR-25)"; exit 1
   fi
   cp "$APK" "$SALIDA/sin-firmar.apk"
@@ -66,7 +67,7 @@ cargo +stable install cargo-ndk --locked --version 4.1.2
 
 # NDK r28 fijado (alinea las .so a páginas de 16 kB, requisito de Play).
 NDK_DIR="$SDK/ndk/28.0.13004108"
-[ -d "$NDK_DIR" ] || yes | "$SDKM" "ndk;28.0.13004108" > /dev/null
+[ -d "$NDK_DIR" ] || { yes || true; } | "$SDKM" "ndk;28.0.13004108" > /dev/null
 export ANDROID_NDK_HOME="$NDK_DIR" ANDROID_NDK_ROOT="$NDK_DIR"
 export CARGO_TARGET_DIR="$PWD/cargo-target"
 
